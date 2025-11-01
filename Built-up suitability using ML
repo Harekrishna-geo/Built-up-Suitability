@@ -1,0 +1,243 @@
+library(readxl)
+library(tools)
+library(raster)
+library(caret)
+library(RColorBrewer)
+setwd('D:/CUK/Chapter-II/NEW Raster/New folder/NEW Raster')
+target_df=read_excel('traintest1.xlsx')
+xy=cbind(target_df$Long,target_df$Lat)
+file_list=list.files(pattern="\\.tif$")
+pred_df=data.frame(matrix(NA,ncol=length(file_list),nrow=nrow(xy)))
+for (i in 1:length(file_list)) {
+  print(file_list[i])
+  ras=raster(file_list[i])
+  ras_rprj=projectRaster(from = ras,crs=crs("+proj=longlat +datum=WGS84 +no_defs +ellps=WGS84 +towgs84=0,0,0"))
+  pred_df[,i] <- extract(ras_rprj, xy, method='bilinear')
+} 
+colnames(pred_df)=file_path_sans_ext(basename(file_list))
+all_df=cbind(target_df$Id,target_df$Lat,target_df$Long,pred_df)
+colnames(all_df)[1:3]=colnames(target_df)[2:4]
+any(is.na(all_df))
+all_df=na.omit(all_df)
+
+
+dim(all_df)
+
+#correlation Plot
+library(ggplot2)
+library(ggcorrplot)
+library(corrplot)
+
+#train_dat[,1]=as.numeric(train_dat[,1])
+corrplot(cor(all_df), method = "number", tl.cex = 0.5)
+# Computing correlation matrix
+correlation_matrix <- round(cor(all_df),1)
+
+# Computing correlation matrix with p-values
+corrp.mat <- cor_pmat(all_df)
+
+# Adding the correlation coefficient
+ggcorrplot(correlation_matrix, hc.order =TRUE, 
+           type ="lower", lab =TRUE)
+
+#all_df <- all_df[ -c(2,3,15) ]
+#box plot between predictand and predictors
+trainplot = predict(preProcess(all_df[, -1], method = "range"), all_df[,-1])
+featurePlot(trainplot, factor(all_df[,1]), "box")
+
+#train_dat=train_dat[,-which(names(train_dat) %in%c('Aspect', 'TRI', 'Profile_Curvature', 'Lat', 'Long', 'Soil_Type_Raster1', 'LULC2022'))]
+#test_dat=test_dat[,-which(names(test_dat) %in%c('Aspect','TRI', 'Profile_Curvature', 'Lat', 'Long', 'Soil_Type_Raster1', 'LULC2022'))]
+
+#all_df <- all_df[ -c(2)]
+#Boruta Model
+# Feature Selection (Using Boruta Model)
+library(ggplot2)
+library(Boruta)
+set.seed(123)
+boruta <- Boruta(Id ~ ., data = all_df, doTrace = 2, maxRuns = 50) # number of interations
+# print(boruta)
+plot(boruta, las = 1, cex.axis = 0.7, main= "Boruta Model") # cex.axis is used to reduce the font size
+
+#plotImpHistory(boruta)
+
+#Variance Inflation Factor (VIF)
+
+#VIF plot
+results_lm=train(as.numeric(Id) ~ .,  data = all_df,  method = "lm")
+library(car)
+barplot(vif(results_lm$finalModel), cex.names = 0.5, font = 2, col=rainbow(17),xlab='Features',ylab='VIF',yaxt = "n",ylim=c(0,15),main='VIF plot')  
+axis(side = 2)
+abline(h=10,lty=2)
+vif(results_lm)
+
+##Another Method of VIF plot
+# fit a multiple regression model
+model <- lm(Id ~ ., data = all_df)
+
+# calculate the VIF values
+library(car)
+vif(model)
+barplot(vif(model),main = "VIF Values", horiz = T, col = "steelblue")
+abline(v = 10, lwd = 2, lty = 2)
+
+################################################
+#4thClass
+#Data partition
+set.seed(1234)
+indexes = createDataPartition(all_df$Id, p = .70, list = F)
+train_dat= all_df[indexes, ]
+test_dat = all_df[-indexes, ]
+
+#SVM method
+library(e1071)
+set.seed(1234)
+cv_opts = trainControl(method="cv", number=10, summaryFunction = twoClassSummary, 
+                       classProbs = T)
+train_dat$Id <- factor(train_dat$Id)
+levels(train_dat$Id) <- c("Yes", "No")
+results_svm = train(Id~., data=train_dat, method="svmRadial", preProcess="range", 
+                    trControl=cv_opts, tuneLength=5)
+results_svm
+
+#SVM VIM
+v=varImp(results_svm,scale = TRUE)
+imp=v$importance[1]/sum(v$importance[1])
+imp_order=imp[order(imp[,1]),,drop=F]
+barplot(imp_order[,1],horiz=T,names.arg=rownames(imp_order),
+        las=1,cex.names=0.7,cex.axis=0.7,col=rainbow(17), main = "Variable Importance (SVM)")
+
+# RF method
+library(randomForest)
+library(caret)
+set.seed(1234)
+cv_opts = trainControl(method="cv", number=10)
+rf_grid = expand.grid(mtry=c(2:15))
+results_rf = train(factor(Id)~., data=train_dat, method="rf", preProcess=c('range'),trControl=cv_opts, tuneGrid=rf_grid, ntree=200)
+results_rf
+
+#RF VIM
+v=varImp(results_rf,scale = TRUE)
+imp=v$importance[1]/sum(v$importance[1])
+imp_order=imp[order(imp[,1]),,drop=F]
+barplot(imp_order[,1],horiz=T,names.arg=rownames(imp_order),
+        las=1,cex.names=0.7,cex.axis=0.7,col=rainbow(17), main = "Variable Importance (RF)")
+
+##ANN method
+library(nnet)
+library(caret)
+set.seed(1234)
+cv_opts = trainControl(method = "cv", number = 10)
+ann_grid = expand.grid(size = c(1, 3, 5, 7, 9, 11), decay = c(0.001, 0.01, 0.1))
+results_ann = train(factor(Id) ~ ., data = train_dat,  method = "nnet", preProcess = c('range'), 
+              trControl = cv_opts, tuneGrid = ann_grid, linout = FALSE, trace = FALSE,maxit = 200)
+results_ann
+
+##ANN VIF
+v=varImp(results_ann,scale = TRUE)
+imp=v$importance[1]/sum(v$importance[1])
+imp_order=imp[order(imp[,1]),,drop=F]
+barplot(imp_order[,1],horiz=T,names.arg=rownames(imp_order),
+        las=1,cex.names=0.7,cex.axis=0.7,col=rainbow(17), main = "Variable Importance (ANN)")
+
+# KNN method
+library(caret)
+
+set.seed(1234)
+cv_opts = trainControl(method = "cv", number = 10)
+knn_grid = expand.grid(k = c(1:20))
+results_knn = train(factor(Id) ~ ., 
+                    data = train_dat, 
+                    method = "knn", 
+                    preProcess = c('range'), 
+                    trControl = cv_opts, 
+                    tuneGrid = knn_grid)
+results_knn
+
+##KNN VIF
+v=varImp(results_knn,scale = TRUE)
+imp=v$importance[1]/sum(v$importance[1])
+imp_order=imp[order(imp[,1]),,drop=F]
+barplot(imp_order[,1],horiz=T,names.arg=rownames(imp_order),
+        las=1,cex.names=0.7,cex.axis=0.7,col=rainbow(17), main = "Variable Importance (KNN)")
+
+
+
+
+
+## Output map generation
+file_list_new=file_list
+rast_all=list()
+rast1=raster(file_list_new[1])
+rast1_rprj=projectRaster(from = rast1,crs=crs("+proj=longlat +datum=WGS84 +no_defs +ellps=WGS84 +towgs84=0,0,0"))
+rast_all[[1]]=rast1_rprj
+for(i in 1:length(file_list_new)){
+  print(i)
+  x=raster(file_list_new[i])
+  x_rprj=projectRaster(from = x,crs=crs("+proj=longlat +datum=WGS84 +no_defs +ellps=WGS84 +towgs84=0,0,0"))
+  rast_all[[i]]=resample(x_rprj,rast1_rprj,method='bilinear')
+}
+rast_stack=stack(rast_all)
+rast_stack_df = as.data.frame(rast_stack, xy = TRUE, na.rm = TRUE)
+names(rast_stack_df )[names(rast_stack_df ) == "x"] <- "Long"
+names(rast_stack_df )[names(rast_stack_df ) == "y"] <- "Lat"
+colnames(rast_stack_df)[3:11]=file_path_sans_ext(basename(file_list_new))
+head(rast_stack_df)
+head(file_list_new)
+plot(rast_stack)
+
+##Output for RF Model
+pred_rf_rast_stack=predict(results_rf , rast_stack_df, type = "prob") # using RF results
+pts=cbind(rast_stack_df $Long,rast_stack_df $Lat) 
+pred_rf_rast_stack_df=SpatialPointsDataFrame(pts,data.frame(pred_rf_rast_stack$'No'))
+pred_rf_new_rast=rasterFromXYZ(pred_rf_rast_stack_df,crs=CRS(projection(rast1_rprj)))
+spplot(pred_rf_new_rast, main="Built-up_Suitability using RF")
+
+writeRaster(pred_rf_new_rast,filename="pred_rf_new_rast", format="GTiff", overwrite=TRUE)
+writeRaster(pred_rf_new_rast, filename = "D:\\CUK\\Chapter-II\\Built-up Modification\\pred_rf_new_rast", format = "GTiff", overwrite = TRUE)
+
+##Output for svm Model
+pred_svm_rast_stack=predict(results_svm, rast_stack_df, type = "prob") # using SVM results
+pts=cbind(rast_stack_df $Long,rast_stack_df $Lat) 
+pred_svm_rast_stack_df=SpatialPointsDataFrame(pts,data.frame(pred_svm_rast_stack$'No'))
+pred_svm_new_rast=rasterFromXYZ(pred_svm_rast_stack_df,crs=CRS(projection(rast1_rprj)))
+spplot(pred_svm_new_rast, main="Built-up_Suitability using SVM")
+
+writeRaster(pred_svm_new_rast,filename="pred_svm_new_rast", format="GTiff", overwrite=TRUE)
+writeRaster(pred_svm_new_rast, filename = "D:\\CUK\\Chapter-II\\Built-up Modification\\pred_svm_new_rast", format = "GTiff", overwrite = TRUE)
+
+##Output for ANN Model
+pred_ann_rast_stack=predict(results_ann, rast_stack_df, type = "prob") # using ANN results
+pts=cbind(rast_stack_df $Long,rast_stack_df $Lat) 
+pred_ann_rast_stack_df=SpatialPointsDataFrame(pts,data.frame(pred_ann_rast_stack$'No'))
+pred_ann_new_rast=rasterFromXYZ(pred_ann_rast_stack_df,crs=CRS(projection(rast1_rprj)))
+spplot(pred_ann_new_rast, main="Built-up_Suitability using ANN")
+
+writeRaster(pred_ann_new_rast,filename="pred_ann_new_rast", format="GTiff", overwrite=TRUE)
+writeRaster(pred_ann_new_rast, filename = "D:\\CUK\\Chapter-II\\Built-up Modification\\pred_ann_new_rast", format = "GTiff", overwrite = TRUE)
+##Output for KNN Model
+pred_knn_rast_stack=predict(results_knn, rast_stack_df, type = "prob") # using KNN results
+pts=cbind(rast_stack_df $Long,rast_stack_df $Lat) 
+pred_knn_rast_stack_df=SpatialPointsDataFrame(pts,data.frame(pred_knn_rast_stack$'No'))
+pred_knn_new_rast=rasterFromXYZ(pred_knn_rast_stack_df,crs=CRS(projection(rast1_rprj)))
+spplot(pred_knn_new_rast, main="Built-up_Suitability using KNN")
+################################################
+#ROC Curve for model evaluation
+
+library(MLeval)
+cv_opts = trainControl(method="cv",number=10,summaryFunction=twoClassSummary,classProbs=T,savePredictions = T)
+train_dat$Id <- factor(train_dat$Id)
+levels(train_dat$Id)=c("Yes","No")
+set.seed(1234)
+results_svm = train(Id~., data=train_dat, method="svmLinear", preProcess="range", trControl=cv_opts, tuneLength=5)
+set.seed(1234)
+results_rf = train(Id~., data=train_dat, method="rf", preProcess='range',trControl=cv_opts, tuneGrid=rf_grid, n.tree=1000)
+set.seed(1234)
+results_ann = train(factor(Id) ~ ., data = train_dat,  method = "nnet", preProcess = c('range'), 
+                    trControl = cv_opts, tuneGrid = ann_grid, linout = FALSE, trace = FALSE,maxit = 200)
+set.seed(1234)
+results_knn = train(factor(Id) ~ ., data = train_dat, method = "knn", preProcess = c('range'), 
+                    trControl = cv_opts, tuneGrid = knn_grid)
+
+res =evalm(list(results_rf, results_svm, results_ann, results_knn),gnames=c('RF', 'SVM' ,'ANN','KNN'))
+
+
